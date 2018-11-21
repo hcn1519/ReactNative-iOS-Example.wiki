@@ -72,7 +72,80 @@
 }
 ```
 
+6. `_initializeModules()` 메소드 호출 - Native Module들에 대한 인스턴스를 생성한다.
+
 ```objectivec
+
+- (NSArray<RCTModuleData *> *)_initializeModules:(NSArray<id<RCTBridgeModule>> *)modules
+                               withDispatchGroup:(dispatch_group_t)dispatchGroup
+                                lazilyDiscovered:(BOOL)lazilyDiscovered
+{
+    for (RCTModuleData *moduleData in _moduleDataByID) {
+      if (moduleData.hasInstance && (!moduleData.requiresMainQueueSetup || RCTIsMainQueue())) {
+        (void)[moduleData instance];
+      }
+    }
+}
+```
+
+7. JSCExecutorFactory 생성 - JS를 실행할 수 있도록 Javascript Context를 만드는 작업 수행
+
+```objectivec
+ executorFactory.reset(new JSCExecutorFactory(folly::dynamic::object
+        ("OwnerIdentity", "ReactNative")
+        ("AppIdentity", [(appName ?: @"unknown") UTF8String])
+        ("DeviceIdentity", [(deviceName ?: @"unknown") UTF8String])
+        ("UseCustomJSC", (bool)useCustomJSC)
+  #if RCT_PROFILE
+        ("StartSamplingProfilerOnInit", (bool)self.devSettings.startSamplingProfilerOnLaunch)
+  #endif
+      ));
+```
+
+8. JS 소스코드 로딩 - 네이티브 모듈 인스턴스 생성 과정과 비동기로 진행되고, 둘 모두 끝나야 소스코드가 실행된다.
+
+```objectivec
+[self loadSource:^(NSError *error, RCTSource *source) {
+    if (error) {
+      [weakSelf handleError:error];
+    }
+
+    sourceCode = source.data;
+    dispatch_group_leave(prepareBridge);
+  } onProgress:^(RCTLoadingProgress *progressData) {
+    ...
+  }];
+
+  // Wait for both the modules and source code to have finished loading
+  dispatch_group_notify(prepareBridge, dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0), ^{
+    RCTCxxBridge *strongSelf = weakSelf;
+    if (sourceCode && strongSelf.loading) {
+      [strongSelf executeSourceCode:sourceCode sync:NO];
+    }
+  });
+```
+
+9. `executeSourceCode`의 실행
+
+```objectivec
+- (void)executeSourceCode:(NSData *)sourceCode sync:(BOOL)sync
+{
+    ...
+    // JS Thread에 CADisplayLink 등록
+    [self ensureOnJavaScriptThread:^{
+        // Register the display link to start sending js calls after everything is setup
+        [self->_displayLink addToRunLoop:[NSRunLoop currentRunLoop]];
+      }];
+
+    ...
+
+    if (sync) {
+      [self executeApplicationScriptSync:sourceCode url:self.bundleURL];
+      completion();
+    } else {
+      [self enqueueApplicationScript:sourceCode url:self.bundleURL onComplete:completion];
+    }
+}
 ```
 
 ```objectivec
